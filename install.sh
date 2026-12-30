@@ -21,8 +21,8 @@ check_dependencies() {
     missing=1
   fi
 
-  if ! command -v gnome-monitor-config &>/dev/null; then
-    echo "  MISSING: gnome-monitor-config (sudo dnf install gnome-monitor-config)"
+  if ! command -v jq &>/dev/null; then
+    echo "  MISSING: jq (sudo dnf install jq)"
     missing=1
   fi
 
@@ -34,10 +34,23 @@ check_dependencies() {
   echo "All dependencies found."
 }
 
+# rotate-screen.sh and the lib files it needs, shared by every component.
+# `install` replaces an existing symlink instead of writing through it.
+install_common_scripts() {
+  mkdir -p "$SCRIPT_DEST/lib"
+  install -m 755 "$REPO_DIR/scripts/rotate-screen.sh" "$SCRIPT_DEST/rotate-screen.sh"
+  install -m 644 "$REPO_DIR/scripts/lib/orientation.sh" "$SCRIPT_DEST/lib/orientation.sh"
+  install -m 644 "$REPO_DIR/scripts/lib/monitors.jq" "$SCRIPT_DEST/lib/monitors.jq"
+}
+
 install_orientation_fix() {
   echo "Installing orientation fix on resume..."
 
-  sed "s|INSTALL_USER|$USERNAME|g" \
+  install_common_scripts
+
+  # tee would write through an existing symlink, so remove it first
+  sudo rm -f "$SYSTEM_SYSTEMD/fix-orientation-resume.service"
+  sed -e "s|INSTALL_USER|$USERNAME|g" -e "s|INSTALL_HOME|$HOME|g" \
     "$REPO_DIR/systemd/fix-orientation-resume.service" |
     sudo tee "$SYSTEM_SYSTEMD/fix-orientation-resume.service" >/dev/null
 
@@ -49,16 +62,18 @@ install_orientation_fix() {
 install_auto_rotate() {
   echo "Installing auto-rotate screen..."
 
-  mkdir -p "$SCRIPT_DEST/lib"
-  cp "$REPO_DIR/scripts/rotate-screen-ongoing.sh" "$SCRIPT_DEST/rotate-screen-ongoing.sh"
-  cp "$REPO_DIR/scripts/rotate-screen.sh" "$SCRIPT_DEST/rotate-screen.sh"
-  cp "$REPO_DIR/scripts/lib/orientation.sh" "$SCRIPT_DEST/lib/orientation.sh"
-  chmod +x "$SCRIPT_DEST/rotate-screen-ongoing.sh" "$SCRIPT_DEST/rotate-screen.sh"
+  install_common_scripts
+  install -m 755 "$REPO_DIR/scripts/rotate-screen-ongoing.sh" "$SCRIPT_DEST/rotate-screen-ongoing.sh"
+  install -m 644 "$REPO_DIR/systemd/auto-rotate-screen.service" "$USER_SYSTEMD/auto-rotate-screen.service"
 
-  cp "$REPO_DIR/systemd/auto-rotate-screen.service" "$USER_SYSTEMD/auto-rotate-screen.service"
+  # re-applies the rotation when monitors are plugged/unplugged or the lid opens
+  install -m 755 "$REPO_DIR/scripts/rotate-screen-on-display-change.sh" "$SCRIPT_DEST/rotate-screen-on-display-change.sh"
+  install -m 644 "$REPO_DIR/systemd/fix-orientation-display-change.service" "$USER_SYSTEMD/fix-orientation-display-change.service"
 
   systemctl --user daemon-reload
-  systemctl --user enable --now auto-rotate-screen.service
+  systemctl --user enable auto-rotate-screen.service fix-orientation-display-change.service
+  # restart so an upgrade doesn't keep running the old script
+  systemctl --user restart auto-rotate-screen.service fix-orientation-display-change.service
   echo "Auto-rotate installed and running."
 }
 
